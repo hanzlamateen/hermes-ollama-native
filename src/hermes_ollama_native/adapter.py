@@ -284,6 +284,17 @@ def _to_ollama_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 conv.append({"function": {"name": fn.get("name") or "", "arguments": args}})
             if conv:
                 om["tool_calls"] = conv
+
+        if role == "assistant":
+            # Reasoning replay: Hermes stores the model's own prior-turn trace on
+            # assistant messages (carrier `reasoning_content`, fallback `reasoning`).
+            # Native /api/chat expects it under `thinking`; without this mapping the
+            # model silently loses its own trace every turn (Preserved Thinking /
+            # reasoning-replay — the /v1 endpoint mapped this server-side). Whitespace
+            # -only carriers (e.g. Hermes's empty pad) are NOT replayed.
+            thinking = msg.get("reasoning_content") or msg.get("reasoning")
+            if isinstance(thinking, str) and thinking.strip():
+                om["thinking"] = thinking
         out.append(om)
     return out
 
@@ -382,11 +393,15 @@ def _translate_tool_calls(raw: Any) -> Optional[List[SimpleNamespace]]:
 def _usage_from(payload: Dict[str, Any]) -> SimpleNamespace:
     prompt = int(payload.get("prompt_eval_count") or 0)
     completion = int(payload.get("eval_count") or 0)
+    # Ollama cloud reports prompt-cache hits as prompt_eval_cached_count. Map it so
+    # Hermes's usage accounting (usage.prompt_tokens_details.cached_tokens) reads the
+    # real cache-hit count instead of a hardcoded 0.
+    cached = int(payload.get("prompt_eval_cached_count") or 0)
     return SimpleNamespace(
         prompt_tokens=prompt,
         completion_tokens=completion,
         total_tokens=prompt + completion,
-        prompt_tokens_details=SimpleNamespace(cached_tokens=0),
+        prompt_tokens_details=SimpleNamespace(cached_tokens=cached),
     )
 
 
